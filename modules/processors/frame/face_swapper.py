@@ -647,7 +647,8 @@ def _adaptive_face_alpha(face: Face, frame: Frame) -> Optional[np.ndarray]:
         face_w = max(8.0, bx2 - bx1)
     except Exception:
         face_w = max(8.0, float(w) * 0.3)
-    k = int(face_w * 0.13) | 1
+    softness = float(np.clip(getattr(modules.globals, "edge_softness", 0.13), 0.05, 0.25))
+    k = int(face_w * softness) | 1
     k = max(11, min(k, 121))
     # Blur ONLY the face region (hull bbox + kernel margin), not the whole frame.
     # This runs every frame; a full-frame large-kernel blur is a real latency hit,
@@ -1072,9 +1073,7 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
         if not isinstance(bgr_fake, np.ndarray):
             return original_frame
 
-        # Flatten any blotchy local hot/dark patch the model itself baked in —
-        # unconditional (not gated behind face_color_match), since this fixes
-        # an inswapper artifact, not a preference toggle. See docstring.
+        # Optional legacy flat-light correction; natural shading stays by default.
         if getattr(modules.globals, "flatten_face_lighting", False):
             bgr_fake = _flatten_local_highlights(bgr_fake)
 
@@ -1095,7 +1094,16 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
                 cm_mask = np.where(_get_soft_alpha(fh) > 127, np.uint8(255), np.uint8(0))
                 # Strength lets the user dial the correction (0 = raw swap, 1 = full match).
                 strength = max(0.0, min(1.0, float(getattr(modules.globals, "face_color_match_strength", 1.0))))
-                if _keep_source_tone:
+                if strength <= 0:
+                    pass  # Zero must truly preserve the uncorrected swap.
+                elif getattr(modules.globals, "color_match_method", "Robust") == "Robust":
+                    from modules.quality import robust_color_match
+                    # Exclude pixels outside the actual camera frame from statistics.
+                    valid = cv2.warpAffine(np.ones(temp_frame.shape[:2], np.uint8), M, (fw, fh))
+                    cm_mask[valid == 0] = 0
+                    bgr_fake = robust_color_match(bgr_fake, aligned_target, cm_mask,
+                                                 strength, _keep_source_tone)
+                elif _keep_source_tone:
                     # Lighting-only: chroma (the source photo's true colour) is kept.
                     bgr_fake = _match_luma_keep_chroma(
                         bgr_fake, aligned_target, mask=cm_mask, amount=strength
@@ -1110,7 +1118,7 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
                     # like a flatly-pasted photo (the "looks pasted" complaint).
                     # Skipped in keep-source mode: the luma match above already
                     # aligned L, so a second global shift would only add drift.
-                    bgr_fake = _relight_to_target(bgr_fake, aligned_target, amount=0.6)
+                    bgr_fake = _relight_to_target(bgr_fake, aligned_target, amount=0.6 * strength)
             except Exception:
                 pass  # color match is best-effort; never block the swap
 

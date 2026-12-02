@@ -39,6 +39,9 @@ adaptive_face_mask: bool = True  # Fit the blend to the ACTUAL detected face out
 color_correction: bool = False   # Enable color correction (implementation specific)
 face_color_match: bool = False   # Match swapped-face color/lighting to the target face (LAB transfer)
 face_color_match_strength: float = 1.0  # 0..1 blend of the color-matched face over the raw swap
+color_match_method: str = "Robust"  # Bounded midtone statistics, or Classic LAB transfer
+enhancement_strength: float = 0.65  # GPEN blend only; 0 skips GPEN inference
+edge_softness: float = 0.13  # Adaptive face feather width as a fraction of face width
 # Keep the SOURCE photo's real skin colour instead of repainting the swap with
 # the target's. Normal colour-match rewrites all three LAB channels toward the
 # target, which hides the seam but also replaces the source person's skin tone

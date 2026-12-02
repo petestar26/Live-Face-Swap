@@ -201,6 +201,9 @@ def enhance_face_onnx(
     input_size: int,
 ) -> np.ndarray:
     """Enhance a single face in the frame using an ONNX face restoration model."""
+    strength = float(np.clip(getattr(modules.globals, "enhancement_strength", 0.65), 0, 1))
+    if strength <= 0:
+        return frame
     M, inv_M = _get_face_affine(face, input_size)
     if M is None:
         return frame
@@ -240,7 +243,7 @@ def enhance_face_onnx(
     # what made the swapped face read as a smooth plastic mask.
     from modules.face_geometry import crop_support
     mask *= crop_support(mask.shape)
-    mask *= 0.82
+    mask *= strength
 
     h, w = frame.shape[:2]
     warped_enhanced = cv2.warpAffine(

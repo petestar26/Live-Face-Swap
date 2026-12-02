@@ -8,7 +8,7 @@ import modules.globals
 import modules.processors.frame.core
 from modules import imread_unicode, imwrite_unicode
 from modules.core import update_status
-from modules.face_analyser import get_one_face
+from modules.face_analyser import get_one_face, get_many_faces
 from modules.typing import Frame, Face
 from modules.utilities import (
     is_image,
@@ -86,6 +86,8 @@ def get_enhancer() -> Any:
 
 
 def enhance_face(temp_frame: Frame, face: Face) -> Frame:
+    if getattr(modules.globals, "enhancement_strength", 0.65) <= 0:
+        return temp_frame
     session = get_enhancer()
     if session is None:
         return temp_frame
@@ -97,13 +99,18 @@ def enhance_face(temp_frame: Frame, face: Face) -> Frame:
 
 
 def process_frame(source_face: Face | None, temp_frame: Frame, detected_faces=None) -> Frame:
-    if detected_faces:
-        target_face = detected_faces[0]
+    if getattr(modules.globals, "enhancement_strength", 0.65) <= 0:
+        return temp_frame
+    if detected_faces is not None:
+        faces = list(detected_faces)
+    elif modules.globals.many_faces:
+        faces = get_many_faces(temp_frame) or []
     else:
         target_face = get_one_face(temp_frame)
-    if target_face is None:
-        return temp_frame
-    return enhance_face(temp_frame, target_face)
+        faces = [target_face] if target_face is not None else []
+    for face in (faces if modules.globals.many_faces else faces[:1]):
+        temp_frame = enhance_face(temp_frame, face)
+    return temp_frame
 
 
 def process_frame_v2(temp_frame: Frame) -> Frame:

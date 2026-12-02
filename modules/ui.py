@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
 
 import modules.globals
 import modules.metadata
+from modules.quality import LIMITS, PRESETS, normalized_settings
 from modules.capturer import get_video_frame, get_video_frame_total
 from modules.face_analyser import (
     add_blank_map,
@@ -357,6 +358,9 @@ def save_switch_states():
         "teeth_effect": getattr(modules.globals, "teeth_effect", "None"),
         "teeth_image_path": getattr(modules.globals, "teeth_image_path", ""),
     }
+    state.update(normalized_settings({name: getattr(modules.globals, name, default)
+                                     for name, (default, _, _) in LIMITS.items()}))
+    state["color_match_method"] = modules.globals.color_match_method
     try:
         with open("switch_states.json", "w") as f:
             json.dump(state, f)
@@ -368,6 +372,10 @@ def load_switch_states():
     try:
         with open("switch_states.json", "r") as f:
             state = json.load(f)
+        if not isinstance(state, dict):
+            return
+        for name, value in normalized_settings(state).items():
+            setattr(modules.globals, name, value)
         modules.globals.keep_fps = state.get("keep_fps", True)
         modules.globals.keep_audio = state.get("keep_audio", True)
         modules.globals.keep_frames = state.get("keep_frames", False)
@@ -700,10 +708,8 @@ class MainWindow(QMainWindow):
         self.sw_face_color = make("face_color_match", "Match Face Color",
                                   "Match the swapped face's color/lighting to the target face")
         self.sw_source_tone = make("source_skin_tone", "Keep Source Skin Tone",
-                                   "Keep the REAL skin colour of the photo you picked instead of "
-                                   "repainting the face with your own. Only the lighting follows "
-                                   "the room, so it still looks natural. Turn this on when the "
-                                   "swap should look exactly like the person in the picture")
+                                   "Match brightness only, preserving the generated face's color. "
+                                   "This does not measure or guarantee the selected photo's exact skin tone.")
         self.sw_adaptive = make("adaptive_face_mask", "Auto-fit Face",
                                 "Fit the swap to your real face outline so it covers your WHOLE face "
                                 "even when the source photo's face is a different size/shape")
@@ -776,6 +782,16 @@ class MainWindow(QMainWindow):
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(10)
 
+        self.cb_quality_preset = QComboBox()
+        self.cb_quality_preset.addItems(list(PRESETS))
+        apply_preset = QPushButton(_("Apply preset"))
+        apply_preset.setToolTip(_("Sets color matching, edge softness, GPEN and sharpness. Leaves camera, streaming and teeth unchanged."))
+        apply_preset.clicked.connect(self._apply_quality_preset)
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(self.cb_quality_preset)
+        preset_row.addWidget(apply_preset)
+        grid.addLayout(preset_row, 0, 0, 1, 2)
+
         def slider(min_v, max_v, default, denom, on_change):
             s = QSlider(Qt.Orientation.Horizontal)
             s.setRange(int(min_v * denom), int(max_v * denom))
@@ -784,30 +800,30 @@ class MainWindow(QMainWindow):
             return s
 
         # Transparency
-        grid.addWidget(QLabel(_("Transparency")), 0, 0)
-        self.s_transparency = slider(0.0, 1.0, 1.0, 100, self._on_transparency_change)
+        grid.addWidget(QLabel(_("Swap strength")), 1, 0)
+        self.s_transparency = slider(0.0, 1.0, modules.globals.opacity, 100, self._on_transparency_change)
         self.s_transparency.setToolTip(
             _("Blend between original and swapped face (0% = original, 100% = fully swapped)")
         )
-        grid.addWidget(self.s_transparency, 0, 1)
+        grid.addWidget(self.s_transparency, 1, 1)
 
         # Sharpness
-        grid.addWidget(QLabel(_("Sharpness")), 1, 0)
-        self.s_sharpness = slider(0.0, 5.0, 0.0, 10, self._on_sharpness_change)
+        grid.addWidget(QLabel(_("Sharpness")), 2, 0)
+        self.s_sharpness = slider(0.0, 5.0, modules.globals.sharpness, 10, self._on_sharpness_change)
         self.s_sharpness.setToolTip(_("Sharpen the enhanced face output"))
-        grid.addWidget(self.s_sharpness, 1, 1)
+        grid.addWidget(self.s_sharpness, 2, 1)
 
         # Color Match Strength — how strongly to pull the swapped face toward the
         # target's color/lighting (only has effect when "Match Face Color" is on).
-        grid.addWidget(QLabel(_("Color Match")), 3, 0)
-        self.s_color_match = slider(0.0, 1.0, 1.0, 100, self._on_color_match_strength_change)
+        grid.addWidget(QLabel(_("Color Match")), 4, 0)
+        self.s_color_match = slider(0.0, 1.0, modules.globals.face_color_match_strength, 100, self._on_color_match_strength_change)
         self.s_color_match.setToolTip(
             _("Strength of Match Face Color (0% = raw swap, 100% = full match to target)")
         )
-        grid.addWidget(self.s_color_match, 3, 1)
+        grid.addWidget(self.s_color_match, 4, 1)
 
         # Mouth mask — always starts at 0 (disabled) on launch
-        grid.addWidget(QLabel(_("Mouth Mask")), 2, 0)
+        grid.addWidget(QLabel(_("Mouth Mask")), 3, 0)
         self.s_mouth = slider(0.0, 100.0, 0.0, 1,
                               self._on_mouth_mask_change)
         self.s_mouth.sliderPressed.connect(self._on_mouth_mask_pressed)
@@ -815,7 +831,39 @@ class MainWindow(QMainWindow):
         self.s_mouth.setToolTip(
             _("0 = use swapped mouth, 100 = expose original mouth to chin area")
         )
-        grid.addWidget(self.s_mouth, 2, 1)
+        grid.addWidget(self.s_mouth, 3, 1)
+
+        grid.addWidget(QLabel(_("Color method")), 5, 0)
+        self.cb_color_method = QComboBox()
+        self.cb_color_method.addItems(["Robust", "Classic"])
+        self.cb_color_method.setCurrentText(modules.globals.color_match_method)
+        self.cb_color_method.setToolTip(_("Robust limits highlight/shadow influence and color shifts. Classic keeps the previous color transfer."))
+        self.cb_color_method.currentTextChanged.connect(
+            lambda value: self._on_quality_change("color_match_method", value))
+        grid.addWidget(self.cb_color_method, 5, 1)
+
+        self.s_enhancement = slider(0, 1, modules.globals.enhancement_strength, 100,
+            lambda value: self._on_quality_change("enhancement_strength", value))
+        self.s_enhancement.setToolTip(_("GPEN only: lower for natural texture, higher for stronger restoration. 0 skips GPEN processing. GFPGAN is unaffected."))
+        grid.addWidget(QLabel(_("GPEN strength")), 6, 0)
+        grid.addWidget(self.s_enhancement, 6, 1)
+        self.s_edge_softness = slider(0.05, 0.25, modules.globals.edge_softness, 100,
+            lambda value: self._on_quality_change("edge_softness", value))
+        self.s_edge_softness.setToolTip(_("Auto-fit Face only: feather width relative to face width. Excessive softness can reveal the original face."))
+        grid.addWidget(QLabel(_("Edge softness")), 7, 0)
+        grid.addWidget(self.s_edge_softness, 7, 1)
+        # Numeric readouts make settings repeatable without guessing slider positions.
+        for row, control, scale, suffix in (
+                (1, self.s_transparency, 1, "%"), (2, self.s_sharpness, 0.1, ""),
+                (3, self.s_mouth, 1, "%"), (4, self.s_color_match, 1, "%"),
+                (6, self.s_enhancement, 1, "%"), (7, self.s_edge_softness, 1, "%")):
+            label = QLabel(f"{control.value() * scale:g}{suffix}")
+            label.setMinimumWidth(40)
+            control.valueChanged.connect(lambda value, l=label, s=scale, u=suffix: l.setText(f"{value * s:g}{u}"))
+            grid.addWidget(label, row, 2)
+        note = QLabel(_("Natural: moderate restoration • Detail: more GPU work • Low latency: enhancer off"))
+        note.setWordWrap(True)
+        grid.addWidget(note, 8, 0, 1, 3)
         return card
 
     # ── action row ───────────────────────────────────────────────────────
@@ -1125,14 +1173,38 @@ class MainWindow(QMainWindow):
         else:
             modules.globals.face_swapper_enabled = True
             update_status(f"Transparency set to {pct}%")
+        save_switch_states()
 
     def _on_sharpness_change(self, value: float) -> None:
         modules.globals.sharpness = value
+        save_switch_states()
         update_status(f"Sharpness set to {value:.1f}")
 
     def _on_color_match_strength_change(self, value: float) -> None:
         modules.globals.face_color_match_strength = value
+        save_switch_states()
         update_status(f"Color match strength set to {int(value * 100)}%")
+
+    def _on_quality_change(self, name, value) -> None:
+        setattr(modules.globals, name, value)
+        save_switch_states()
+
+    def _apply_quality_preset(self) -> None:
+        name = self.cb_quality_preset.currentText()
+        preset = PRESETS[name]
+        self.sw_face_color.setChecked(True)
+        self.sw_source_tone.setChecked(False)
+        self.sw_adaptive.setChecked(True)
+        self.sw_poisson.setChecked(False)
+        self.cb_color_method.setCurrentText("Robust")
+        self.s_transparency.setValue(100)
+        self.s_sharpness.setValue(round(preset["sharpness"] * 10))
+        self.s_color_match.setValue(round(preset["face_color_match_strength"] * 100))
+        self.s_enhancement.setValue(round(preset["enhancement_strength"] * 100))
+        self.s_edge_softness.setValue(round(preset["edge_softness"] * 100))
+        self.cb_enhancer.setCurrentText(preset["enhancer"])
+        save_switch_states()
+        update_status(f"{name} preset applied. Fine-tune the sliders for your lighting.")
 
     def _on_mouth_mask_change(self, value: float) -> None:
         modules.globals.mouth_mask_size = value
